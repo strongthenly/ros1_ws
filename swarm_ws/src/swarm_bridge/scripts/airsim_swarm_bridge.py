@@ -303,14 +303,14 @@ class VehicleHandle:
             (pos[0] - self._last_path_pt[0]) ** 2
             + (pos[1] - self._last_path_pt[1]) ** 2
             + (pos[2] - self._last_path_pt[2]) ** 2
-        ) >= 0.08:
+        ) >= 0.15:
             ps = PoseStamped()
             ps.header = Header(stamp=stamp, frame_id=self.world_frame)
             ps.pose = odom.pose.pose
             self.path_msg.header.stamp = stamp
             self.path_msg.poses.append(ps)
-            if len(self.path_msg.poses) > 10000:
-                self.path_msg.poses = self.path_msg.poses[-10000:]
+            if len(self.path_msg.poses) > 50000:
+                self.path_msg.poses = self.path_msg.poses[-50000:]
             self.path_pub.publish(self.path_msg)
             self._last_path_pt = pos
 

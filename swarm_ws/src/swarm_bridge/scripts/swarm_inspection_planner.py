@@ -448,15 +448,15 @@ class MultiUavTreeInspectionPlanner:
     def _find_clear_viewpoint(self, tr, base_ang, trees, claimed_xy, occ_set=None, occ_res=0.5):
         """Search standoff & small azimuth offsets around base_ang for a clear LOS viewpoint."""
         r_base = float(tr["radius"]) + self.view_standoff
-        standoffs = (r_base, r_base + 0.65, max(float(tr["radius"]) + 1.95, r_base - 0.45))
-        ang_offsets = (0.0, math.radians(14.0), math.radians(-14.0))
+        standoffs = (r_base, r_base + 0.65, r_base + 1.30, max(float(tr["radius"]) + 1.85, r_base - 0.45))
+        ang_offsets = (0.0, math.radians(14.0), math.radians(-14.0), math.radians(26.0), math.radians(-26.0))
         for da in ang_offsets:
             ang = base_ang + da
             ca, sa = math.cos(ang), math.sin(ang)
             for rv in standoffs:
                 vx = tr["x"] + rv * ca
                 vy = tr["y"] + rv * sa
-                if not self._viewpoint_clear(vx, vy, trees, margin=1.30, occ_set=occ_set, occ_res=occ_res):
+                if not self._viewpoint_clear(vx, vy, trees, margin=1.25, occ_set=occ_set, occ_res=occ_res):
                     continue
                 if any(math.hypot(vx - ox, vy - oy) < self.min_viewpoint_sep for ox, oy in claimed_xy):
                     continue
@@ -632,11 +632,8 @@ class MultiUavTreeInspectionPlanner:
                     ang = -math.pi + (sec + 0.5) * (2.0 * math.pi / self.n_theta)
                     vp = self._find_clear_viewpoint(tr, ang, trees, claimed_xy, occ_set=occ_set, occ_res=occ_res)
                     if vp is None:
-                        # Only mark physically occluded when not blocked merely by another UAV claim
-                        if self._find_clear_viewpoint(tr, ang, trees, [], occ_set=occ_set, occ_res=occ_res) is None:
-                            occ = self.occluded_patches.setdefault(tkey, set())
-                            for zl in miss_layers_map.get(str(sec), list(range(self.n_z))):
-                                occ.add((int(sec), int(zl)))
+                        # NEVER mark a tree sector physically occluded remotely before flying there!
+                        # Occlusion may ONLY be recorded when the UAV physically arrives & dwells with no progress.
                         continue
                     vx, vy = vp
 
@@ -702,7 +699,7 @@ class MultiUavTreeInspectionPlanner:
                 self.cur_tree_key[i] = best["tree_key"]
                 claimed_keys.add((best["tree_key"], best["sector"]))
                 claimed_xy.append((best["x"], best["y"]))
-            elif deferred_vps and self.bridge_attempts < 5:
+            elif deferred_vps and self.bridge_attempts < 3:
                 # All locally reachable trees are DONE, but deferred (预存) trees exist across a gap!
                 # Fly to the reachable stepping-stone cell closest to the deferred trees to scan & open the route.
                 def_pts = np.array([[vx, vy] for _tk, vx, vy in deferred_vps], dtype=float)
@@ -715,7 +712,7 @@ class MultiUavTreeInspectionPlanner:
                         continue
                     if math.hypot(bx - ux, by - uy) < 2.2:
                         continue
-                    if any(math.hypot(bx - tx, by - ty) < 2.8 for tx, ty in self.tried_bridge_xy):
+                    if any(math.hypot(bx - tx, by - ty) < 4.5 for tx, ty in self.tried_bridge_xy):
                         continue
                     d_to_def = float(np.min(np.hypot(def_pts[:, 0] - bx, def_pts[:, 1] - by)))
                     if d_to_def < best_bdist:

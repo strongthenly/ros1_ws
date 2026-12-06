@@ -650,7 +650,18 @@ def test_persistent_tree_registry_occ_astar_and_cbf_escape():
         f"Deferred right tree failed to reactivate after corridor opened: {pl_def.assignments[0]}"
     )
     assert _tree_key(t_right) not in pl_def.deferred_tree_keys
-    print("[PASS] PersistentTreeRegistry + occ_cells A* + ROI geofence + deferred reactivation & BRIDGE OK!")
+
+    # 7. Anti-fake-OK: distant tree surrounded by foliage occ_cells MUST NOT be marked occluded remotely!
+    pl_no_occ = MultiUavTreeInspectionPlanner(n_uavs=1, bounds=(-15, 15, -15, 15))
+    t_dense = dict(t_right, id=3, x=10.0, y=0.0)
+    dense_occ = [
+        [int(math.floor((10.0 + dx) / 0.5)), int(math.floor(dy / 0.5))]
+        for dx in np.linspace(-4.5, 4.5, 19)
+        for dy in np.linspace(-4.5, 4.5, 19)
+    ]
+    pl_no_occ.assign_tree_scan_targets(np.array([[-10.0, 0.0, 2.0]]), [t_dense], occ_cells=dense_occ, occ_res=0.5)
+    assert not pl_no_occ.export_occluded_map(), f"Remote occlusion cheated coverage: {pl_no_occ.export_occluded_map()}"
+    print("[PASS] PersistentTreeRegistry + occ_cells A* + ROI geofence + deferred reactivation + anti-fake-OK OK!")
 
 
 if __name__ == "__main__":

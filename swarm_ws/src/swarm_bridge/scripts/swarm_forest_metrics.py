@@ -452,8 +452,9 @@ def compute_2d_surface_coverage(
             per_uav_cov.append(0.0)
 
     best_single = max(per_uav_cov)
-    # 4-in-1 completion criterion (default 95% reachable + raw floor + confirmed + no >=60 deg gap)
-    raw_floor = max(0.75, done_frac - 0.15) if n_occluded > 0 else done_frac
+    # 4-in-1 completion criterion: even with real local occlusion, raw 2D coverage MUST stay >= 85%
+    # (prevents distant yellow-ring partial scans from ever faking 100% OK!)
+    raw_floor = max(0.85, done_frac - 0.10) if n_occluded > 0 else done_frac
     done = (
         status == "confirmed"
         and cov_reachable >= done_frac - 1e-6
