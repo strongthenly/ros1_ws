@@ -20,6 +20,9 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from airsim_rpc import airsim_rpy_deg_to_rot_ned, transform_sensor_ned_to_body_flu
+from px4_offboard_adapter import enu_to_nwu_quat, enu_to_nwu_vec, nwu_to_enu_vec
+from sim_realism import BatteryModel, RealisticLidarDegrader, SoftCollisionEnvelope, WindAndActuatorModel
+from slam_odom_bridge import SlamDriftAuditor, SyntheticSlamDriftModel
 from swarm_forest_core import detect_trunks_and_coverage
 from swarm_global_mapper import PersistentTreeRegistry, VoxelFusionMap, _extract_occ_cells_1m
 from swarm_inspection_planner import MultiUavTreeInspectionPlanner, _tree_key
@@ -664,10 +667,59 @@ def test_persistent_tree_registry_occ_astar_and_cbf_escape():
     print("[PASS] PersistentTreeRegistry + occ_cells A* + ROI geofence + deferred reactivation + anti-fake-OK OK!")
 
 
+def test_four_tier_realism_modules():
+    """Verify Tier-1 realism (soft-branch crash, LiDAR noise, wind/lag, battery), Tier-2 SLAM drift, Tier-3 ENU/NWU."""
+    # Tier 1a: SoftCollisionEnvelope detects branch inside X8 rotor disc (0.42m), ignores clear >0.7m
+    env = SoftCollisionEnvelope(r_xy=0.55, half_z=0.25, r_self_min=0.18, min_pts=2, cooldown_sec=1.5)
+    hit_clear, _, _ = env.check(np.array([[1.2, 0.0, 0.0], [0.8, 0.2, 0.0]]), now_sec=1.0)
+    assert not hit_clear
+    hit_branch, min_d, n_in = env.check(np.array([[0.40, 0.10, 0.05], [0.42, 0.08, -0.05]]), now_sec=2.0)
+    assert hit_branch and min_d < 0.45 and n_in == 2
+
+    # Tier 1b: RealisticLidarDegrader adds ~2.5cm noise + outliers + yaw blur without NaNs
+    deg = RealisticLidarDegrader(range_sigma=0.025, outlier_frac=0.01, drop_prob=0.0, yaw_blur_sec=0.05, seed=1)
+    clean = np.column_stack([np.full(500, 3.0), np.linspace(-1.0, 1.0, 500), np.zeros(500)]).astype(np.float32)
+    noisy = deg.apply(clean, yaw_rate_rps=0.6)
+    assert noisy is not None and noisy.shape == clean.shape and np.isfinite(noisy).all()
+    assert float(np.median(np.abs(noisy[:, 0] - clean[:, 0]))) > 0.005
+
+    # Tier 1c: WindAndActuatorModel applies command delay + lag + gust
+    wa = WindAndActuatorModel(delay_sec=0.12, tau_sec=0.35, wind_mean=(0.2, 0.0, 0.0), gust_amp=0.3)
+    v0 = wa.step(1.0, 0.0, 0.0, 0.5, now_sec=0.0)
+    v1 = wa.step(1.0, 0.0, 0.0, 0.5, now_sec=0.20)
+    assert v1[0] > v0[0] * 0.5  # responds smoothly after delay
+
+    # Tier 1d: BatteryModel triggers RTH at <= 25%
+    bat = BatteryModel(full_sec=100.0, rth_pct=25.0)
+    bat.update(0.0, 0.0, 0.0)
+    low = False
+    for t in range(1, 90):
+        pct, low = bat.update(float(t), speed_mps=1.5, vz_mps=0.0)
+        if low:
+            break
+    assert low and pct <= 25.0
+
+    # Tier 2: SyntheticSlamDriftModel + SlamDriftAuditor
+    dm = SyntheticSlamDriftModel(drift_xy_mps=0.01, drift_z_mps=0.004, yaw_drift_deg_s=0.1, jitter_m=0.01, seed=3)
+    aud = SlamDriftAuditor()
+    for k in range(50):
+        pe, qe = dm.apply([float(k) * 0.1, 0.0, 2.0], (0.0, 0.0, 0.0, 1.0), now_sec=k * 0.1)
+        st = aud.update(pe, [float(k) * 0.1, 0.0, 2.0])
+    assert st["samples"] == 50 and st["ate_rmse_3d_m"] > 0.005
+
+    # Tier 3: PX4 ENU <-> NWU exact round-trip (N=(1,0,0)_nwu -> (0,1,0)_enu -> (1,0,0)_nwu)
+    v_nwu = (1.5, -0.8, 0.4)
+    assert np.allclose(enu_to_nwu_vec(nwu_to_enu_vec(v_nwu)), v_nwu, atol=1e-9)
+    q_nwu = enu_to_nwu_quat((0.0, 0.0, 0.0, 1.0))
+    assert abs(sum(c * c for c in q_nwu) - 1.0) < 1e-6
+    print("[PASS] Tier-1/2/3 realism modules (soft-branch, LiDAR noise, wind/lag, battery, SLAM ATE, PX4 ENU/NWU) OK!")
+
+
 if __name__ == "__main__":
     test_mid360s_extrinsic_leveling()
     test_2d_95_synthetic_calibration()
     test_single_uav_ab_forest_sim()
     test_rear_blind_zone_memory_canopy_and_occluded_guard()
     test_persistent_tree_registry_occ_astar_and_cbf_escape()
+    test_four_tier_realism_modules()
     print("ALL SINGLE-UAV 95% OFFLINE TESTS PASSED!")

@@ -57,6 +57,7 @@ from airsim_rpc import (
     quat_to_yaw_rad,
     transform_sensor_ned_to_body_flu,
 )
+from sim_realism import RealisticLidarDegrader, SoftCollisionEnvelope, WindAndActuatorModel
 
 LIDAR_FIELDS = [
     PointField("x", 0, PointField.FLOAT32, 1),
@@ -96,9 +97,23 @@ class VehicleHandle:
         self.vel_active = False
 
         self.odom_pub = rospy.Publisher(f"/{self.ns}/odom", Odometry, queue_size=20)
+        self.odom_gt_pub = rospy.Publisher(f"/{self.ns}/odom_gt", Odometry, queue_size=20)
         self.path_pub = rospy.Publisher(f"/{self.ns}/path", Path, queue_size=5)
         self.imu_pub = rospy.Publisher(f"/{self.ns}/imu", Imu, queue_size=30)
         self.lidar_pub = rospy.Publisher(f"/{self.ns}/lidar", PointCloud2, queue_size=3)
+
+        self.last_yaw_rate_nwu = 0.0
+        self.soft_col = SoftCollisionEnvelope(r_xy=bridge.soft_col_r, half_z=0.25)
+        self.lidar_deg = RealisticLidarDegrader(
+            range_sigma=bridge.lidar_noise_sigma,
+            outlier_frac=bridge.lidar_outlier_frac,
+            drop_prob=bridge.lidar_drop_prob,
+        )
+        self.wind_act = WindAndActuatorModel(
+            delay_sec=bridge.ctrl_delay_sec,
+            tau_sec=bridge.ctrl_tau_sec,
+            gust_amp=bridge.wind_gust_amp,
+        )
 
         self.path_msg = Path()
         self.path_msg.header.frame_id = world_frame
@@ -179,6 +194,13 @@ class VehicleHandle:
                         continue
 
                     vx_ned, vy_ned, vz_ned, yaw_rate_deg = data
+                    if self.bridge.realism_level >= 1:
+                        # Apply realistic 120ms latency, 1st-order inertia lag, and forest wind gusts in NWU
+                        vx_n, vy_n, vz_n = ned_to_nwu_vec((vx_ned, vy_ned, vz_ned))
+                        yr_n = -math.radians(yaw_rate_deg)
+                        vx_n, vy_n, vz_n, yr_n = self.wind_act.step(vx_n, vy_n, vz_n, yr_n, time.monotonic())
+                        vx_ned, vy_ned, vz_ned = nwu_to_ned_vec((vx_n, vy_n, vz_n))
+                        yaw_rate_deg = -math.degrees(yr_n)
                     try:
                         if not self.api_ready:
                             self.ensure_api_control(rpc)
@@ -257,6 +279,7 @@ class VehicleHandle:
             self.last_pos_nwu = pos
             self.last_quat_nwu = quat
             self.last_vel_nwu = lin_vel
+            self.last_yaw_rate_nwu = float(ang_vel[2])
 
         odom = Odometry()
         odom.header = Header(stamp=stamp, frame_id=self.world_frame)
@@ -270,7 +293,9 @@ class VehicleHandle:
         ) = quat
         odom.twist.twist.linear.x, odom.twist.twist.linear.y, odom.twist.twist.linear.z = lin_vel
         odom.twist.twist.angular.x, odom.twist.twist.angular.y, odom.twist.twist.angular.z = ang_vel
-        self.odom_pub.publish(odom)
+        self.odom_gt_pub.publish(odom)
+        if not self.bridge.odom_gt_only:
+            self.odom_pub.publish(odom)
 
         tf_base = TransformStamped()
         tf_base.header = Header(stamp=stamp, frame_id=self.world_frame)
@@ -346,6 +371,30 @@ class VehicleHandle:
             pos_ned=self.bridge.lidar_pos_ned,
             rpy_ned_deg=self.bridge.lidar_rpy_ned_deg,
         )
+        if self.bridge.realism_level >= 1:
+            # 1) Check real X8 rotor envelope branch-strike BEFORE adding synthetic sensor noise
+            hit, min_d, n_in = self.soft_col.check(pts, time.monotonic())
+            if hit:
+                with self.pose_lock:
+                    p_cur = self.last_pos_nwu
+                    v_cur = self.last_vel_nwu
+                spd = math.sqrt(v_cur[0] ** 2 + v_cur[1] ** 2 + v_cur[2] ** 2)
+                self.bridge.record_collision(
+                    ns=self.ns,
+                    vehicle_name=self.name,
+                    obj_name=f"SOFT_BRANCH_ENVELOPE(d={min_d:.2f}m,pts={n_in})",
+                    penetration_depth=max(0.0, self.bridge.soft_col_r - min_d),
+                    pos_nwu=p_cur,
+                    impact_nwu=p_cur,
+                    speed_mps=spd,
+                    sim_ts=ts,
+                )
+            # 2) Degrade LiDAR scan with MID-360S range noise, outliers, drops, and yaw-rate blur
+            with self.pose_lock:
+                yr_now = self.last_yaw_rate_nwu
+            pts = self.lidar_deg.apply(pts, yaw_rate_rps=yr_now)
+            if pts is None or len(pts) == 0:
+                return
         n_pts = pts.shape[0]
         out = np.zeros((n_pts, 4), dtype="<f4")
         out[:, :3] = pts
@@ -390,6 +439,15 @@ class AirSimSwarmBridge:
         self.takeoff_timeout = float(rospy.get_param("~takeoff_timeout", 15.0))
         self.land_timeout = float(rospy.get_param("~land_timeout", 25.0))
         self.comm_radius = float(rospy.get_param("~comm_radius", 12.0))
+        self.realism_level = int(rospy.get_param("~realism_level", 0))
+        self.odom_gt_only = bool(rospy.get_param("~odom_gt_only", False))
+        self.soft_col_r = float(rospy.get_param("~soft_col_r", 0.55))
+        self.lidar_noise_sigma = float(rospy.get_param("~lidar_noise_sigma", 0.025))
+        self.lidar_outlier_frac = float(rospy.get_param("~lidar_outlier_frac", 0.005))
+        self.lidar_drop_prob = float(rospy.get_param("~lidar_drop_prob", 0.03))
+        self.ctrl_delay_sec = float(rospy.get_param("~ctrl_delay_sec", 0.12))
+        self.ctrl_tau_sec = float(rospy.get_param("~ctrl_tau_sec", 0.35))
+        self.wind_gust_amp = float(rospy.get_param("~wind_gust_amp", 0.32))
 
         default_vehicles = [
             {"name": "Drone1", "ns": "uav1", "spawn_ned": [0.0, 0.0, 0.0], "color_rgba": [1.0, 0.25, 0.25, 1.0]},

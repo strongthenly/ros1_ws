@@ -33,6 +33,7 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
 from airsim_rpc import quat_to_yaw_rad
+from sim_realism import BatteryModel
 from swarm_forest_core import sample_ground_z_from_grid
 from swarm_inspection_planner import CollisionReportTracker, MultiUavTreeInspectionPlanner
 from swarm_safety_core import LocalObstacleMemory, compute_independent_safe_cmd, estimate_per_uav_ground
@@ -187,7 +188,9 @@ def main():
     ap.add_argument("--vmax", type=float, default=1.7, help="Per-UAV max speed m/s (default: 1.7)")
     ap.add_argument("--obs-safe", type=float, default=0.85, help="Hard obstacle safety radius m (default: 0.85)")
     ap.add_argument("--uav-safe", type=float, default=1.65, help="Hard inter-UAV safety distance m (default: 1.65)")
-    ap.add_argument("--goal-timeout", type=float, default=18.0, help="Timeout per viewpoint s (default: 18)")
+    ap.add_argument("--goal-timeout", type=float, default=18.0, help="Base timeout per viewpoint s (default: 18)")
+    ap.add_argument("--battery-sec", type=float, default=0.0, help="Simulated battery endurance s (0=disabled, e.g. 900)")
+    ap.add_argument("--battery-rth-pct", type=float, default=25.0, help="Force RTH when battery <= pct (default: 25)")
     ap.add_argument("--no-takeoff", action="store_true", help="Skip /swarm/takeoff")
     ap.add_argument("--land", action="store_true", help="Call /swarm/land after RTH")
     ap.add_argument("--save-map", action="store_true", help="Call /swarm/save_map after mission")
@@ -339,11 +342,14 @@ def main():
 
     # Per-UAV goal tracking timers & 360-deg obstacle sensor memory (covers -22.5deg MID-360S FOV)
     goal_start_t = [t_start] * n
+    goal_init_dist = [0.0] * n
     goal_dwell_start = [None] * n
     stuck_ref_pos = [None] * n
     stuck_ref_t = [t_start] * n
     obs_mems = [LocalObstacleMemory(voxel_size=0.20, ttl_sec=8.0, keep_radius=6.5) for _ in range(n)]
     tan_signs = [0] * n
+    battery = BatteryModel(full_sec=args.battery_sec, rth_pct=args.battery_rth_pct)
+    batt_pct = 100.0
     v_smooth = [np.zeros(3, dtype=float) for _ in range(n)]
     yaw_face_tree = [False] * n
     grounds = [-0.3] * n
@@ -414,6 +420,16 @@ def main():
                 else:
                     fused_lidars.append(None)
 
+            # Update battery endurance tracker (forces RTH at <= battery_rth_pct when enabled)
+            spd0 = float(np.linalg.norm(velocities[0])) if n > 0 else 0.0
+            vz0 = float(velocities[0, 2]) if n > 0 else 0.0
+            batt_pct, batt_low = battery.update(now, speed_mps=spd0, vz_mps=vz0)
+            if batt_low and phase in ("EXPLORE", "SCAN"):
+                phase = "RTH"
+                phase_ref[0] = phase
+                t_rth_start = now
+                rospy.logwarn("[swarm_scan] 电量低 (%.1f%% <= %.0f%%) -> 强制切换到 RTH 安全返航!", batt_pct, args.battery_rth_pct)
+
             # Replan / check arrivals at 2 Hz
             if now - last_plan >= 0.5:
                 last_plan = now
@@ -454,10 +470,13 @@ def main():
                             stuck_ref_t[i] = now
 
                         arrived_r = 2.0 if a["kind"] in ("EXPLORE", "BRIDGE") else 1.2
+                        eff_timeout = max(args.goal_timeout, goal_init_dist[i] / max(0.45, 0.40 * args.vmax) + 10.0)
                         if d_goal <= arrived_r:
                             if a["kind"] == "EXPLORE":
                                 planner.mark_assignment_done(i)
                                 goal_dwell_start[i] = None
+                                goal_start_t[i] = now
+                                stuck_ref_t[i] = now
                             elif a["kind"] == "BRIDGE":
                                 # Dwell 1.8s facing the deferred region so LiDAR scans across the gap & opens route!
                                 if goal_dwell_start[i] is None:
@@ -465,6 +484,8 @@ def main():
                                 elif (now - goal_dwell_start[i]) >= 1.8:
                                     planner.defer_assignment(i)
                                     goal_dwell_start[i] = None
+                                    goal_start_t[i] = now
+                                    stuck_ref_t[i] = now
                             else:
                                 if goal_dwell_start[i] is None:
                                     goal_dwell_start[i] = now
@@ -472,16 +493,22 @@ def main():
                                     # Arrived at viewpoint and still no progress -> mark physically occluded
                                     planner.mark_assignment_failed(i, mark_occluded=True)
                                     goal_dwell_start[i] = None
-                        elif (now - goal_start_t[i]) > args.goal_timeout or (now - stuck_ref_t[i]) > 6.0:
+                                    goal_start_t[i] = now
+                                    stuck_ref_t[i] = now
+                        elif (now - goal_start_t[i]) > eff_timeout or (now - stuck_ref_t[i]) > 7.5:
                             rospy.logwarn(
-                                "[swarm_scan] %s 目标 %s 超时/受阻（距 %.1fm），跳过换下一目标",
+                                "[swarm_scan] %s 目标 %s 超时/受阻（距 %.1fm，限时 %.0fs），跳过换下一目标",
                                 namespaces[i],
                                 a["label"],
                                 d_goal,
+                                eff_timeout,
                             )
                             # Transit timeout/blockage MUST NOT mark target as physically occluded!
                             planner.mark_assignment_failed(i, mark_occluded=(d_goal <= 2.2))
                             goal_dwell_start[i] = None
+                            goal_start_t[i] = now
+                            stuck_ref_t[i] = now
+                            stuck_ref_pos[i] = positions[i, :2].copy()
 
                 # Assign new mutually exclusive targets (verified clear of trees AND real LiDAR foliage!)
                 prev_labels = list(active_labels)
@@ -571,6 +598,7 @@ def main():
                             active_labels[i] = a["label"]
                             if active_labels[i] != prev_labels[i]:
                                 goal_start_t[i] = now
+                                goal_init_dist[i] = math.hypot(positions[i, 0] - a["x"], positions[i, 1] - a["y"])
                                 goal_dwell_start[i] = None
                                 stuck_ref_pos[i] = positions[i, :2].copy()
                                 stuck_ref_t[i] = now

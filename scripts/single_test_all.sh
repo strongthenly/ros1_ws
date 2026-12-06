@@ -12,6 +12,9 @@
 #    XMIN=-25 XMAX=25 YMIN=-20 YMAX=25   (default ~85 trees; for fast 3-min full-100% test use XMIN=-15 XMAX=15 YMIN=-14 YMAX=15)
 #    AGL=1.85  STANDOFF=2.7  DONE_FRAC=0.95  VOXEL_SIZE=0.10
 #    EXPLORE_SEC=75  SCAN_SEC=0(0=scan until ALL trees OK!)  VMAX=1.30  OBS_SAFE=1.05  SAVE_MAP=1  LAND=0  RVIZ=1
+#    REALISM=0|1 (1=Tier1: soft-branch crash envelope + MID-360S noise/blur + 120ms lag + wind gusts)
+#    SLAM_MODE=gt|sim_drift|fast_livo2 (Tier2: closed-loop SLAM odom + ATE drift audit)
+#    BATTERY_SEC=0 (e.g. 900 for 15-min battery RTH @ 25%)
 # ============================================================
 set -e
 
@@ -31,6 +34,9 @@ EXPLORE_SEC="${EXPLORE_SEC:-75.0}"
 SCAN_SEC="${SCAN_SEC:-0.0}"
 VMAX="${VMAX:-1.30}"
 OBS_SAFE="${OBS_SAFE:-1.05}"
+REALISM="${REALISM:-0}"
+SLAM_MODE="${SLAM_MODE:-gt}"
+BATTERY_SEC="${BATTERY_SEC:-0}"
 SAVE_MAP="${SAVE_MAP:-1}"
 LAND="${LAND:-0}"
 START=$(date +%s)
@@ -62,7 +68,7 @@ run_inspector() {
     --xmin "$XMIN" --xmax "$XMAX" --ymin "$YMIN" --ymax "$YMAX" \
     --agl "$AGL" --standoff "$STANDOFF" --done-frac "$DONE_FRAC" \
     --explore-sec "$EXPLORE_SEC" --scan-sec "$SCAN_SEC" \
-    --vmax "$VMAX" --obs-safe "$OBS_SAFE" $EXTRA_FLAGS
+    --vmax "$VMAX" --obs-safe "$OBS_SAFE" --battery-sec "$BATTERY_SEC" $EXTRA_FLAGS
 }
 
 if [ "$MODE" = "stop" ]; then
@@ -79,6 +85,7 @@ fi
 echo "=== [1/6] 清理旧残留进程 (t=$(el)s) ==="
 pkill -9 -f "swarm_inspector_node.py" 2>/dev/null || true
 pkill -9 -f "swarm_global_mapper.py" 2>/dev/null || true
+pkill -9 -f "slam_odom_bridge.py" 2>/dev/null || true
 pkill -9 -f "airsim_swarm_bridge.py" 2>/dev/null || true
 sleep 0.5
 
@@ -116,12 +123,23 @@ if ! timeout 2 rosnode list >/dev/null 2>&1; then
   sleep 1
 fi
 
-echo "=== [4/6] 启动单机桥（MID-360S -22.5deg 外参旋平 + 10Hz 雷达）(t=$(el)s) ==="
+echo "=== [4/6] 启动单机桥（MID-360S -22.5deg 外参旋平 | REALISM=$REALISM | SLAM=$SLAM_MODE）(t=$(el)s) ==="
 rosparam load "$HOME/swarm_ws/src/swarm_bridge/config/single_uav.yaml" /airsim_swarm_bridge
 rosparam set /airsim_swarm_bridge/enable_lidar "$ENABLE_LIDAR"
 rosparam set /airsim_swarm_bridge/lidar_rate "$LIDAR_RATE"
+rosparam set /airsim_swarm_bridge/realism_level "$REALISM"
+if [ "$SLAM_MODE" != "gt" ]; then
+  rosparam set /airsim_swarm_bridge/odom_gt_only true
+else
+  rosparam set /airsim_swarm_bridge/odom_gt_only false
+fi
 setsid rosrun swarm_bridge airsim_swarm_bridge.py __name:=airsim_swarm_bridge > /tmp/swarm_bridge.log 2>&1 < /dev/null &
 sleep 2.0
+if [ "$SLAM_MODE" = "sim_drift" ] || [ "$SLAM_MODE" = "fast_livo2" ]; then
+  echo "  启动 Tier-2 SLAM 闭环里程计桥 (mode=$SLAM_MODE)..."
+  setsid rosrun swarm_bridge slam_odom_bridge.py --mode "$SLAM_MODE" --ns uav1 > /tmp/swarm_slam_bridge.log 2>&1 < /dev/null &
+  sleep 1.0
+fi
 
 echo "=== [5/6] 启动 0.10m 2D (theta,z) >=95% 树干建图节点 (t=$(el)s) ==="
 rosparam set /swarm_global_mapper/uav_namespaces "uav1"
