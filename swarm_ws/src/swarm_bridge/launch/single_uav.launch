@@ -1,0 +1,37 @@
+<launch>
+  <!-- Single-UAV MID-360S (-22.5 deg forward pitch) + 2D (theta,z) >=95% inspection launch -->
+  <arg name="config" default="$(find swarm_bridge)/config/single_uav.yaml"/>
+  <arg name="host" default="127.0.0.1"/>
+  <arg name="port" default="41451"/>
+  <arg name="enable_lidar" default="true"/>
+  <arg name="enable_imu" default="true"/>
+  <arg name="lidar_rate" default="10.0"/>
+  <arg name="enable_mapper" default="true"/>
+  <arg name="voxel_size" default="0.10"/>
+  <arg name="done_frac" default="0.95"/>
+  <arg name="rviz" default="true"/>
+  <arg name="rviz_config" default="$(find swarm_bridge)/rviz/swarm_3uav.rviz"/>
+
+  <node pkg="swarm_bridge" type="airsim_swarm_bridge.py" name="airsim_swarm_bridge" output="screen">
+    <rosparam command="load" file="$(arg config)"/>
+    <param name="host" value="$(arg host)"/>
+    <param name="port" value="$(arg port)"/>
+    <param name="enable_lidar" value="$(arg enable_lidar)"/>
+    <param name="enable_imu" value="$(arg enable_imu)"/>
+    <param name="lidar_rate" value="$(arg lidar_rate)"/>
+  </node>
+
+  <node if="$(arg enable_mapper)" pkg="swarm_bridge" type="swarm_global_mapper.py"
+        name="swarm_global_mapper" output="screen">
+    <param name="uav_namespaces" value="uav1"/>
+    <param name="voxel_size" value="$(arg voxel_size)"/>
+    <param name="done_frac" value="$(arg done_frac)"/>
+    <param name="patch_min" value="2"/>
+    <param name="n_z" value="4"/>
+    <param name="max_gap_deg" value="30.0"/>
+    <param name="pub_rate" value="1.5"/>
+  </node>
+
+  <node if="$(arg rviz)" pkg="rviz" type="rviz" name="swarm_rviz"
+        args="-d $(arg rviz_config)" output="screen"/>
+</launch>

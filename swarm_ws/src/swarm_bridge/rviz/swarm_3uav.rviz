@@ -1,0 +1,147 @@
+Panels:
+  - Class: rviz/Displays
+    Name: Displays
+  - Class: rviz/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.3
+      Cell Size: 5
+      Class: rviz/Grid
+      Color: 130; 135; 145
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 60
+      Reference Frame: <Fixed Frame>
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /swarm/markers
+      Name: SwarmUAVs
+      Queue Size: 20
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /swarm/avoid_markers
+      Name: AvoidVectors
+      Queue Size: 20
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /swarm/tree_markers
+      Name: TreeCoverage
+      Queue Size: 20
+    - Alpha: 0.85
+      Class: rviz/PointCloud2
+      Color: 200; 210; 220
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: true
+      Name: TrunkBandClean
+      Size (m): 0.07
+      Style: Points
+      Topic: /swarm/trunk_cloud
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz/Path
+      Color: 255; 70; 70
+      Enabled: true
+      Line Style: Lines
+      Name: UAV1Path
+      Topic: /uav1/path
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz/Path
+      Color: 55; 220; 85
+      Enabled: true
+      Line Style: Lines
+      Name: UAV2Path
+      Topic: /uav2/path
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz/Path
+      Color: 70; 150; 255
+      Enabled: true
+      Line Style: Lines
+      Name: UAV3Path
+      Topic: /uav3/path
+    - Class: rviz/TF
+      Enabled: false
+      Frame Timeout: 15
+      Frames:
+        All Enabled: true
+      Marker Scale: 0.6
+      Name: TF_Optional
+      Show Arrows: false
+      Show Axes: true
+      Show Names: false
+    - Alpha: 0.55
+      Autocompute Intensity Bounds: false
+      Channel Name: intensity
+      Class: rviz/PointCloud2
+      Color Transformer: Intensity
+      Decay Time: 0
+      Enabled: false
+      Invert Rainbow: false
+      Max Intensity: 3
+      Min Intensity: 1
+      Name: Full3DMap_Optional
+      Size (m): 0.1
+      Style: Flat Squares
+      Topic: /swarm/global_map
+      Use Rainbow: true
+    - Alpha: 0.7
+      Class: rviz/PointCloud2
+      Color: 255; 100; 100
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Name: RawUAV1Lidar_Optional
+      Size (m): 0.05
+      Style: Points
+      Topic: /uav1/lidar
+    - Alpha: 0.7
+      Class: rviz/PointCloud2
+      Color: 100; 255; 120
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Name: RawUAV2Lidar_Optional
+      Size (m): 0.05
+      Style: Points
+      Topic: /uav2/lidar
+    - Alpha: 0.7
+      Class: rviz/PointCloud2
+      Color: 100; 170; 255
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Name: RawUAV3Lidar_Optional
+      Size (m): 0.05
+      Style: Points
+      Topic: /uav3/lidar
+  Enabled: true
+  Global Options:
+    Background Color: 24; 27; 34
+    Fixed Frame: world
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz/Interact
+    - Class: rviz/MoveCamera
+    - Class: rviz/FocusCamera
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Distance: 75
+      Focal Point:
+        X: 0
+        Y: 5
+        Z: 3
+      Name: Current View
+      Pitch: 0.95
+      Yaw: 0.45
+Window Geometry:
+  Height: 920
+  Width: 1440
+  X: 60
+  Y: 60

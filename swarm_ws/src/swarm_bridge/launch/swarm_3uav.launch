@@ -1,0 +1,34 @@
+<launch>
+  <!-- Arguments defined before use -->
+  <arg name="config" default="$(find swarm_bridge)/config/swarm_3uav.yaml"/>
+  <arg name="host" default="127.0.0.1"/>
+  <arg name="port" default="41451"/>
+  <arg name="enable_lidar" default="true"/>
+  <arg name="enable_imu" default="true"/>
+  <arg name="lidar_rate" default="5.0"/>
+  <arg name="enable_mapper" default="true"/>
+  <arg name="voxel_size" default="0.15"/>
+  <arg name="rviz" default="true"/>
+  <arg name="rviz_config" default="$(find swarm_bridge)/rviz/swarm_3uav.rviz"/>
+
+  <!-- Multi-UAV AirSim to ROS1 bridge -->
+  <node pkg="swarm_bridge" type="airsim_swarm_bridge.py" name="airsim_swarm_bridge" output="screen">
+    <rosparam command="load" file="$(arg config)"/>
+    <param name="host" value="$(arg host)"/>
+    <param name="port" value="$(arg port)"/>
+    <param name="enable_lidar" value="$(arg enable_lidar)"/>
+    <param name="enable_imu" value="$(arg enable_imu)"/>
+    <param name="lidar_rate" value="$(arg lidar_rate)"/>
+  </node>
+
+  <!-- 3-UAV real-time global voxel fusion mapper -->
+  <node if="$(arg enable_mapper)" pkg="swarm_bridge" type="swarm_global_mapper.py"
+        name="swarm_global_mapper" output="screen">
+    <param name="voxel_size" value="$(arg voxel_size)"/>
+    <param name="pub_rate" value="2.0"/>
+  </node>
+
+  <!-- Dedicated RViz node name to avoid colliding with other rviz instances -->
+  <node if="$(arg rviz)" pkg="rviz" type="rviz" name="swarm_rviz"
+        args="-d $(arg rviz_config)" output="screen"/>
+</launch>
