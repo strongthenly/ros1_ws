@@ -28,8 +28,9 @@ START=$(date +%s)
 export ROS_MASTER_URI=http://127.0.0.1:11311
 export ROS_IP=127.0.0.1
 source /opt/ros/noetic/setup.bash
-source "$HOME/twin_ws/devel/setup.bash"
 source "$HOME/swarm_ws/devel/setup.bash"
+CATKIN_SETUP_UTIL_ARGS="--extend" source "$HOME/twin_ws/devel/setup.bash"
+unset CATKIN_SETUP_UTIL_ARGS
 ROOT="$HOME/twin_ws/src/FAST-LIVO2"
 
 el() { echo $(( $(date +%s) - START )); }
@@ -126,7 +127,7 @@ for attempt in 1 2 3; do
     sleep 1.5
   done
   [ $ok_livo -eq 1 ] && break
-  echo "  [!] 重启 FAST-LIVO2 (第${attempt}次)..."
+  echo "  [!] 重启 FAST-LIVO2 (第${attempt}次)... (最近日志: $(tail -n 1 /tmp/fastlivo.log 2>/dev/null || true))"
   pkill -f "fastlivo_mapping" 2>/dev/null || true
   sleep 1.5
   setsid rosrun fast_livo fastlivo_mapping __name:=laserMapping > /tmp/fastlivo.log 2>&1 < /dev/null &
