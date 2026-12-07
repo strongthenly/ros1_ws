@@ -82,7 +82,8 @@ if [ "$MODE" = "inspect-only" ]; then
   exit 0
 fi
 
-echo "=== [1/6] 清理旧残留进程 (t=$(el)s) ==="
+echo "=== [1/6] 清理旧残留进程并修复脚本可执行权限 (t=$(el)s) ==="
+chmod +x "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.py "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.sh 2>/dev/null || true
 pkill -9 -f "swarm_inspector_node.py" 2>/dev/null || true
 pkill -9 -f "swarm_global_mapper.py" 2>/dev/null || true
 pkill -9 -f "slam_odom_bridge.py" 2>/dev/null || true
@@ -137,7 +138,7 @@ setsid rosrun swarm_bridge airsim_swarm_bridge.py __name:=airsim_swarm_bridge > 
 sleep 2.0
 if [ "$SLAM_MODE" = "sim_drift" ] || [ "$SLAM_MODE" = "fast_livo2" ]; then
   echo "  启动 Tier-2 SLAM 闭环里程计桥 (mode=$SLAM_MODE)..."
-  setsid rosrun swarm_bridge slam_odom_bridge.py --mode "$SLAM_MODE" --ns uav1 > /tmp/swarm_slam_bridge.log 2>&1 < /dev/null &
+  setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/slam_odom_bridge.py" --mode "$SLAM_MODE" --ns uav1 > /tmp/swarm_slam_bridge.log 2>&1 < /dev/null &
   sleep 1.0
 fi
 

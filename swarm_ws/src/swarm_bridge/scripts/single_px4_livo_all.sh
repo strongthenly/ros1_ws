@@ -48,6 +48,7 @@ else
 fi
 
 echo "=== [2/5] 启动 PX4 Offboard 速度适配层 (px4_offboard_adapter.py) ==="
+chmod +x "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.py "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.sh 2>/dev/null || true
 pkill -9 -f "px4_offboard_adapter.py" 2>/dev/null || true
 pkill -9 -f "slam_odom_bridge.py" 2>/dev/null || true
 pkill -9 -f "swarm_global_mapper.py" 2>/dev/null || true
@@ -55,10 +56,10 @@ pkill -9 -f "swarm_inspector_node.py" 2>/dev/null || true
 sleep 0.5
 
 if [ "$USE_FAST_LIVO2" = "1" ]; then
-  setsid rosrun swarm_bridge px4_offboard_adapter.py --ns uav1 > /tmp/px4_adapter.log 2>&1 < /dev/null &
-  setsid rosrun swarm_bridge slam_odom_bridge.py --mode fast_livo2 --ns uav1 --slam-topic /aft_mapped_to_init > /tmp/slam_bridge.log 2>&1 < /dev/null &
+  setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/px4_offboard_adapter.py" --ns uav1 > /tmp/px4_adapter.log 2>&1 < /dev/null &
+  setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/slam_odom_bridge.py" --mode fast_livo2 --ns uav1 --slam-topic /aft_mapped_to_init > /tmp/slam_bridge.log 2>&1 < /dev/null &
 else
-  setsid rosrun swarm_bridge px4_offboard_adapter.py --ns uav1 --publish-odom > /tmp/px4_adapter.log 2>&1 < /dev/null &
+  setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/px4_offboard_adapter.py" --ns uav1 --publish-odom > /tmp/px4_adapter.log 2>&1 < /dev/null &
 fi
 sleep 2.0
 
