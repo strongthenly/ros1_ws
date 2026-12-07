@@ -61,5 +61,23 @@
       "PawnBP": "Class'/Game/CustomDrone/BP_CustomDrone_GroundSafe.BP_CustomDrone_GroundSafe_C'"
     }
   },
+  "CameraDefaults": {
+    "CaptureSettings": [
+      {
+        "ImageType": 0,
+        "Width": 640,
+        "Height": 480,
+        "FOV_Degrees": 90,
+        "MotionBlurAmount": 0
+      },
+      {
+        "ImageType": 1,
+        "Width": 640,
+        "Height": 480,
+        "FOV_Degrees": 90,
+        "MotionBlurAmount": 0
+      }
+    ]
+  },
   "ViewMode": "FlyWithMe"
 }
