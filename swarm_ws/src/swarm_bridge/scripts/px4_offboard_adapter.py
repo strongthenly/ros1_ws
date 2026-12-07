@@ -194,7 +194,12 @@ def run_ros_node():
         tf_m.child_frame_id = base_frame
         tf_m.transform.translation.x, tf_m.transform.translation.y, tf_m.transform.translation.z = pos
         tf_m.transform.rotation = q
-        tf_bc.sendTransform(tf_m)
+        # Also publish identity world -> camera_init so /cloud_registered overlays cleanly in Fixed Frame 'world'
+        tf_cam = TransformStamped()
+        tf_cam.header = out.header
+        tf_cam.child_frame_id = msg.header.frame_id or "camera_init"
+        tf_cam.transform.rotation.w = 1.0
+        tf_bc.sendTransform([tf_m, tf_cam])
 
         if last_path_pt[0] is None or math.sqrt(sum((pos[k] - last_path_pt[0][k]) ** 2 for k in range(3))) >= 0.15:
             ps = PoseStamped(header=out.header, pose=msg.pose.pose)

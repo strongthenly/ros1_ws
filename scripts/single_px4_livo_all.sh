@@ -2,12 +2,14 @@
 # ============================================================
 #  Complete Real Simulation Stack (NO artificial delay / noise / fake drift!)
 #  AirSim PX4Multirotor (MID-360S -22.5 deg) + PX4 SITL + MAVROS
-#  + FAST-LIVO2 (real SLAM odom) + swarm_global_mapper + swarm_inspector_node
+#  + FAST-LIVO2 (TwinSim_mid360s.yaml -> strictly HORIZONTAL ground & vertical trunks!)
+#  + Dual RViz:
+#      1) fast_livo2.rviz         (Real-time horizontal SLAM point cloud)
+#      2) swarm_forest_explore.rviz (Explore/FUEL-style rainbow-Z map + tree coverage + path + FPV)
 #
-#  Prerequisites:
-#    1. settings.json is already configured as PX4 + MID-360S -22.5 deg
-#    2. Restart UE4 PineForestV4 (or PineForestV4_Realism) and click Play
-#    3. Run: bash ~/single_px4_livo_all.sh
+#  Usage:
+#    1. Double-click Desktop '打开松树林_新版(真实材质+加密).cmd' -> click green Play
+#    2. Run: bash ~/single_px4_livo_all.sh
 # ============================================================
 set -e
 
@@ -21,6 +23,7 @@ VMAX="${VMAX:-1.10}"
 OBS_SAFE="${OBS_SAFE:-1.05}"
 BATTERY_SEC="${BATTERY_SEC:-900}"
 RVIZ="${RVIZ:-1}"
+START=$(date +%s)
 
 export ROS_MASTER_URI=http://127.0.0.1:11311
 export ROS_IP=127.0.0.1
@@ -29,61 +32,125 @@ source "$HOME/twin_ws/devel/setup.bash"
 source "$HOME/swarm_ws/devel/setup.bash"
 ROOT="$HOME/twin_ws/src/FAST-LIVO2"
 
+el() { echo $(( $(date +%s) - START )); }
+port_open() {
+  ss -tuln 2>/dev/null | grep -q ":$1" && return 0
+  ss -uln  2>/dev/null | grep -q ":$1" && return 0
+  tmux capture-pane -p -t px4 2>/dev/null | tail -40 | grep -q "port $1" && return 0
+  return 1
+}
+
 chmod +x "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.py "$HOME/swarm_ws/src/swarm_bridge/scripts/"*.sh 2>/dev/null || true
 
-echo "=== [1/6] 检查 AirSim RPC 41451 (需已切换 PX4 配置并点击 UE4 Play) ==="
+echo "=== [1/7] 检查 AirSim RPC 41451 (需已加载 PineForestV4_Realism 并点 Play) (t=$(el)s) ==="
 if ! timeout 3 bash -c "echo > /dev/tcp/127.0.0.1/41451" 2>/dev/null; then
-  echo "  [X] AirSim 41451 不可连 —— 请重启 UE4 并点击 Play 后重跑"; exit 1
+  echo "  [X] AirSim 41451 不可连 —— 请先打开 UE4 并点击 Play"; exit 1
 fi
 
-echo "=== [2/6] 启动真实底层链路 (PX4 SITL + twin_bridge + FAST-LIVO2 -22.5deg 外参) ==="
-# 清理旧巡检与 FAST-LIVO2 进程，确保使用 -22.5deg 外参配置 TwinSim_mid360s.yaml
+echo "=== [2/7] 清理旧巡检/SLAM节点并确保 ROS master 运行 (t=$(el)s) ==="
 pkill -9 -f "swarm_inspector_node.py" 2>/dev/null || true
 pkill -9 -f "swarm_global_mapper.py" 2>/dev/null || true
 pkill -9 -f "airsim_swarm_bridge.py" 2>/dev/null || true
 pkill -9 -f "slam_odom_bridge.py" 2>/dev/null || true
 pkill -9 -f "px4_offboard_adapter.py" 2>/dev/null || true
-pkill -9 -f "fastlivo_mapping" 2>/dev/null || true
+pkill -f "fastlivo_mapping" 2>/dev/null || true
 sleep 1
 
-# 启动 ROS master + PX4 SITL + twin_bridge + 4560/clock/14610 检查（直接复用已验证的 twin_livo_fast.sh）
-bash "$HOME/twin_livo_fast.sh" --full
+if ! timeout 2 rosnode list >/dev/null 2>&1; then
+  setsid rosmaster --core -p 11311 > /tmp/rosmaster.log 2>&1 < /dev/null &
+  for i in $(seq 1 30); do
+    timeout 2 rosnode list >/dev/null 2>&1 && break
+    sleep 1
+  done
+  rosparam set /rosdistro noetic 2>/dev/null || true
+  rosparam set /rosversion 1.17.4 2>/dev/null || true
+  setsid rosrun rosout rosout __name:=rosout > /tmp/rosout.log 2>&1 < /dev/null &
+  sleep 1.5
+fi
+rosparam set use_sim_time true 2>/dev/null || true
 
-# 切换 FAST-LIVO2 为精确 -22.5deg MID-360S 外参配置 TwinSim_mid360s.yaml
-echo "=== [3/6] 切换 FAST-LIVO2 至 MID-360S -22.5deg 精确外参 (TwinSim_mid360s.yaml) ==="
-pkill -f "fastlivo_mapping" 2>/dev/null || true
-sleep 1.5
+echo "=== [3/7] 启动 PX4 SITL + twin_bridge 并验证 LockStep /clock 与 MAVLink 14610 (t=$(el)s) ==="
+if ! pgrep -f "bin/px4" >/dev/null 2>&1; then
+  tmux kill-session -t px4 2>/dev/null || true
+  tmux new-session -d -s px4
+  tmux set-option -t px4 remain-on-exit on 2>/dev/null || true
+  tmux send-keys -t px4 "cd ~/PX4-AirSim && make px4_sitl_default none_iris 2>&1 | tee /tmp/px4_run.log" Enter
+fi
+if ! pgrep -f "twin_bridge/scripts/bridge.py" >/dev/null 2>&1 && ! pgrep -f "twin_sensor_bridge" >/dev/null 2>&1; then
+  setsid roslaunch twin_bridge bridge.launch host:=127.0.0.1 imu_rate:=220 rgb_rate:=15 depth_rate:=5 > /tmp/bridge.log 2>&1 < /dev/null &
+fi
+
+ok4560=0
+for i in $(seq 1 40); do
+  if ss -tn 2>/dev/null | grep -q ':4560'; then ok4560=1; echo "  [OK] PX4 <-> AirSim TCP 4560 已连接 ($(el)s)"; break; fi
+  sleep 2
+done
+[ $ok4560 -eq 0 ] && { echo "  [X] 4560 未连接，请确认 UE4 已点 Play 且 settings.json 为 PX4"; exit 1; }
+
+okclk=0
+for i in $(seq 1 20); do
+  if timeout 5 rostopic hz /clock 2>/dev/null | grep -q "average"; then okclk=1; echo "  [OK] /clock 步进正常 ($(el)s)"; break; fi
+  sleep 2
+done
+[ $okclk -eq 0 ] && { echo "  [X] /clock 冻结，检查 /tmp/px4_run.log"; exit 1; }
+
+if ! port_open 14610; then
+  tmux send-keys -t px4 "mavlink start -u 14610 -o 14611" Enter 2>/dev/null || true
+  sleep 2
+fi
+for pair in LOCAL_POSITION_NED:50 ATTITUDE:50 HIGHRES_IMU:20; do
+  tmux send-keys -t px4 "mavlink stream -u 14610 -s ${pair%%:*} -r ${pair##*:}" Enter 2>/dev/null || true
+  sleep 0.4
+done
+for s in ODOMETRY ATTITUDE_QUATERNION RC_CHANNELS SERVO_OUTPUT_RAW VFR_HUD GLOBAL_POSITION_INT; do
+  tmux send-keys -t px4 "mavlink stream -u 14610 -s $s -r 0" Enter 2>/dev/null || true
+  sleep 0.3
+done
+
+echo "=== [4/7] 直接以精确 -22.5deg 外参启动 FAST-LIVO2 (水平地面 + 竖直树干) (t=$(el)s) ==="
+for i in $(seq 1 20); do
+  if timeout 4 rostopic echo -n 1 /twin/lidar/points_preview/header >/dev/null 2>&1; then break; fi
+  sleep 2
+done
 rosparam load "$ROOT/config/TwinSim_mid360s.yaml"
 rosparam load "$ROOT/config/TwinSim_camera.yaml" /laserMapping
 rosparam set /pcd_save/pcd_save_en false
 setsid rosrun fast_livo fastlivo_mapping __name:=laserMapping > /tmp/fastlivo.log 2>&1 < /dev/null &
-ok_livo=0
-for i in $(seq 1 20); do
-  if timeout 4 rostopic echo -n 1 /aft_mapped_to_init/header >/dev/null 2>&1; then
-    ok_livo=1; echo "  [OK] FAST-LIVO2 /aft_mapped_to_init 就绪"; break
-  fi
-  sleep 1.5
-done
-[ $ok_livo -eq 0 ] && { echo "  [X] FAST-LIVO2 未出 /aft_mapped_to_init，查 /tmp/fastlivo.log"; exit 1; }
 
-echo "=== [4/6] 连接 MAVROS (udp://:14611@127.0.0.1:14610) ==="
+ok_livo=0
+for attempt in 1 2 3; do
+  for i in $(seq 1 12); do
+    if timeout 4 rostopic echo -n 1 /aft_mapped_to_init/header >/dev/null 2>&1; then
+      ok_livo=1; echo "  [OK] FAST-LIVO2 水平建图就绪 (/aft_mapped_to_init & /cloud_registered, $(el)s)"; break
+    fi
+    sleep 1.5
+  done
+  [ $ok_livo -eq 1 ] && break
+  echo "  [!] 重启 FAST-LIVO2 (第${attempt}次)..."
+  pkill -f "fastlivo_mapping" 2>/dev/null || true
+  sleep 1.5
+  setsid rosrun fast_livo fastlivo_mapping __name:=laserMapping > /tmp/fastlivo.log 2>&1 < /dev/null &
+done
+[ $ok_livo -eq 0 ] && { echo "  [X] FAST-LIVO2 未出数据，查 /tmp/fastlivo.log"; exit 1; }
+
+echo "=== [5/7] 连接 MAVROS (udp://:14611@127.0.0.1:14610) (t=$(el)s) ==="
 if ! pgrep -f "mavros_node" >/dev/null 2>&1; then
   setsid roslaunch mavros px4.launch fcu_url:=udp://:14611@127.0.0.1:14610 > /tmp/mavros.log 2>&1 < /dev/null &
 fi
 ok_mav=0
 for i in $(seq 1 25); do
   if timeout 4 rostopic echo -n 1 /mavros/state 2>/dev/null | grep -q "connected: True"; then
-    ok_mav=1; echo "  [OK] MAVROS 已连 PX4"; break
+    ok_mav=1; echo "  [OK] MAVROS 已连 PX4 ($(el)s)"; break
   fi
   sleep 1.5
 done
 [ $ok_mav -eq 0 ] && { echo "  [X] MAVROS 未连上 PX4，查 /tmp/mavros.log"; exit 1; }
 
-echo "=== [5/6] 启动 PX4+FAST-LIVO2 真实适配桥 + 0.10m 树干建图 + RViz ==="
+echo "=== [6/7] 启动 PX4+FAST-LIVO2 适配桥 + 树干覆盖建图 + 双 RViz (SLAM + 林下探索) (t=$(el)s) ==="
 setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/px4_offboard_adapter.py" \
   --ns uav1 --vehicle PX4 --slam-topic /aft_mapped_to_init --lidar-in /twin/lidar/points_preview \
   > /tmp/px4_adapter.log 2>&1 < /dev/null &
-sleep 2.0
+sleep 1.5
 
 rosparam set /swarm_global_mapper/uav_namespaces "uav1"
 rosparam set /swarm_global_mapper/voxel_size 0.10
@@ -99,15 +166,20 @@ setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/swarm_global_mapper.py" 
 sleep 1.5
 
 if [ "$RVIZ" = "1" ]; then
-  pkill -f "fast_livo2.rviz" 2>/dev/null || true
-  if ! pgrep -f "swarm_3uav.rviz" >/dev/null 2>&1; then
-    rosparam set use_sim_time true 2>/dev/null || true
-    setsid rosrun rviz rviz -d "$HOME/swarm_ws/src/swarm_bridge/rviz/swarm_3uav.rviz" __name:=swarm_rviz > /tmp/swarm_rviz.log 2>&1 < /dev/null &
+  rosparam set use_sim_time true 2>/dev/null || true
+  # RViz #1: FAST-LIVO2 实时水平 SLAM 点云视图
+  if ! pgrep -f "fast_livo2.rviz" >/dev/null 2>&1; then
+    setsid rosrun rviz rviz -d "$ROOT/rviz_cfg/fast_livo2.rviz" __name:=slam_rviz > /tmp/slam_rviz.log 2>&1 < /dev/null &
+    sleep 1.5
+  fi
+  # RViz #2: 仿 explore_fuel_FINAL.rviz 的林下探索+树干覆盖+规划轨迹+相机视图
+  if ! pgrep -f "swarm_forest_explore.rviz" >/dev/null 2>&1; then
+    setsid rosrun rviz rviz -d "$HOME/swarm_ws/src/swarm_bridge/rviz/swarm_forest_explore.rviz" __name:=forest_explore_rviz > /tmp/swarm_rviz.log 2>&1 < /dev/null &
     sleep 2.0
   fi
 fi
 
-echo "=== [6/6] 启动林下巡检节点 (真实 PX4 + 真实 FAST-LIVO2 + 零人工延迟/噪点) ==="
+echo "=== [7/7] 启动林下自主巡检 (真实 PX4 + 水平 FAST-LIVO2 + 真实环境, t=$(el)s) ==="
 python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/swarm_inspector_node.py" \
   --uavs uav1 \
   --xmin "$XMIN" --xmax "$XMAX" --ymin "$YMIN" --ymax "$YMAX" \

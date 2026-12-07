@@ -1,0 +1,150 @@
+Panels:
+  - Class: rviz/Displays
+    Name: Displays
+    Splitter Ratio: 0.5
+  - Class: rviz/Views
+    Name: Views
+    Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz/Axes
+      Enabled: true
+      Length: 6
+      Name: WorldAxes
+      Radius: 0.08
+      Reference Frame: <Fixed Frame>
+    - Alpha: 0.45
+      Cell Size: 2
+      Class: rviz/Grid
+      Color: 140; 145; 155
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: HorizontalGrid
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Plane: XY
+      Plane Cell Count: 40
+      Reference Frame: <Fixed Frame>
+    - Class: rviz/Group
+      Name: ForestMapping
+      Enabled: true
+      Displays:
+        - Alpha: 0.95
+          Autocompute Value Bounds:
+            Max Value: 3.2
+            Min Value: -0.8
+            Value: false
+          Axis: Z
+          Class: rviz/PointCloud2
+          Color Transformer: AxisColor
+          Decay Time: 0
+          Enabled: true
+          Invert Rainbow: false
+          Name: TrunkBand_RainbowZ
+          Position Transformer: XYZ
+          Queue Size: 3
+          Size (m): 0.10
+          Style: Flat Squares
+          Topic: /swarm/trunk_cloud
+          Use Fixed Frame: true
+          Use rainbow: true
+        - Alpha: 0.30
+          Autocompute Value Bounds:
+            Max Value: 3.5
+            Min Value: -1.0
+            Value: false
+          Axis: Z
+          Class: rviz/PointCloud2
+          Color: 190; 195; 205
+          Color Transformer: FlatColor
+          Decay Time: 0
+          Enabled: true
+          Name: SLAM_LiveCloud
+          Position Transformer: XYZ
+          Queue Size: 2
+          Size (m): 0.08
+          Style: Points
+          Topic: /cloud_registered
+          Use Fixed Frame: true
+        - Alpha: 0.55
+          Autocompute Value Bounds:
+            Max Value: 4.0
+            Min Value: -1.0
+            Value: false
+          Axis: Z
+          Class: rviz/PointCloud2
+          Color Transformer: AxisColor
+          Decay Time: 0
+          Enabled: false
+          Name: Full3DVoxelMap_Optional
+          Position Transformer: XYZ
+          Queue Size: 2
+          Size (m): 0.12
+          Style: Flat Squares
+          Topic: /swarm/global_map
+          Use Fixed Frame: true
+          Use rainbow: true
+    - Class: rviz/Group
+      Name: InspectionAndPlanning
+      Enabled: true
+      Displays:
+        - Class: rviz/MarkerArray
+          Enabled: true
+          Marker Topic: /swarm/tree_markers
+          Name: TreeCoverageRings_HUD
+          Queue Size: 20
+        - Class: rviz/MarkerArray
+          Enabled: true
+          Marker Topic: /swarm/avoid_markers
+          Name: ROI_Target_AvoidVectors
+          Queue Size: 20
+        - Class: rviz/MarkerArray
+          Enabled: true
+          Marker Topic: /swarm/markers
+          Name: UAV_Body
+          Queue Size: 20
+        - Alpha: 1
+          Buffer Length: 1
+          Class: rviz/Path
+          Color: 255; 65; 65
+          Enabled: true
+          Line Style: Lines
+          Name: UAV_Trajectory
+          Topic: /uav1/path
+    - Class: rviz/Image
+      Enabled: true
+      Image Topic: /twin/camera/color/image_raw
+      Name: FPV_Camera
+      Queue Size: 2
+      Transport Hint: raw
+  Enabled: true
+  Global Options:
+    Background Color: 24; 27; 34
+    Fixed Frame: world
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz/Interact
+    - Class: rviz/MoveCamera
+    - Class: rviz/FocusCamera
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Distance: 68
+      Focal Point:
+        X: 0
+        Y: 2
+        Z: 1.5
+      Name: Current View
+      Pitch: 1.05
+      Yaw: 0.55
+Window Geometry:
+  Height: 900
+  Width: 960
+  X: 720
+  Y: 40
