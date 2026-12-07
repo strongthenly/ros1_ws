@@ -669,11 +669,13 @@ def test_persistent_tree_registry_occ_astar_and_cbf_escape():
 
 def test_four_tier_realism_modules():
     """Verify Tier-1 realism (soft-branch crash, LiDAR noise, wind/lag, battery), Tier-2 SLAM drift, Tier-3 ENU/NWU."""
-    # Tier 1a: SoftCollisionEnvelope detects branch inside X8 rotor disc (0.42m), ignores clear >0.7m
-    env = SoftCollisionEnvelope(r_xy=0.55, half_z=0.25, r_self_min=0.18, min_pts=2, cooldown_sec=1.5)
-    hit_clear, _, _ = env.check(np.array([[1.2, 0.0, 0.0], [0.8, 0.2, 0.0]]), now_sec=1.0)
+    # Tier 1a: SoftCollisionEnvelope detects branch inside X8 rotor disc (0.42m), ignores clear >0.7m & grounded INIT
+    env = SoftCollisionEnvelope(r_xy=0.55, z_lo=-0.14, z_hi=0.25, r_self_min=0.18, min_pts=2, cooldown_sec=1.5)
+    hit_ground, _, _ = env.check(np.array([[0.40, 0.0, -0.20], [0.40, 0.1, -0.22]]), now_sec=1.0, airborne=False)
+    assert not hit_ground
+    hit_clear, _, _ = env.check(np.array([[1.2, 0.0, 0.0], [0.8, 0.2, 0.0]]), now_sec=1.0, airborne=True)
     assert not hit_clear
-    hit_branch, min_d, n_in = env.check(np.array([[0.40, 0.10, 0.05], [0.42, 0.08, -0.05]]), now_sec=2.0)
+    hit_branch, min_d, n_in = env.check(np.array([[0.40, 0.10, 0.05], [0.42, 0.08, -0.05]]), now_sec=2.0, airborne=True)
     assert hit_branch and min_d < 0.45 and n_in == 2
 
     # Tier 1b: RealisticLidarDegrader adds ~2.5cm noise + outliers + yaw blur without NaNs

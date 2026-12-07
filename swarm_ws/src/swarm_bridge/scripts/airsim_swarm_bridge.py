@@ -103,7 +103,8 @@ class VehicleHandle:
         self.lidar_pub = rospy.Publisher(f"/{self.ns}/lidar", PointCloud2, queue_size=3)
 
         self.last_yaw_rate_nwu = 0.0
-        self.soft_col = SoftCollisionEnvelope(r_xy=bridge.soft_col_r, half_z=0.25)
+        self.initial_z_nwu = None
+        self.soft_col = SoftCollisionEnvelope(r_xy=bridge.soft_col_r, z_lo=-0.14, z_hi=0.25)
         self.lidar_deg = RealisticLidarDegrader(
             range_sigma=bridge.lidar_noise_sigma,
             outlier_frac=bridge.lidar_outlier_frac,
@@ -276,6 +277,8 @@ class VehicleHandle:
         stamp = rospy.Time.now()
 
         with self.pose_lock:
+            if self.initial_z_nwu is None:
+                self.initial_z_nwu = float(pos[2])
             self.last_pos_nwu = pos
             self.last_quat_nwu = quat
             self.last_vel_nwu = lin_vel
@@ -372,12 +375,14 @@ class VehicleHandle:
             rpy_ned_deg=self.bridge.lidar_rpy_ned_deg,
         )
         if self.bridge.realism_level >= 1:
-            # 1) Check real X8 rotor envelope branch-strike BEFORE adding synthetic sensor noise
-            hit, min_d, n_in = self.soft_col.check(pts, time.monotonic())
+            # 1) Check real X8 rotor envelope branch-strike ONLY when airborne (ignore ground pad on takeoff!)
+            with self.pose_lock:
+                p_cur = self.last_pos_nwu
+                v_cur = self.last_vel_nwu
+                z0 = self.initial_z_nwu
+            is_airborne = (z0 is not None) and (float(p_cur[2]) >= z0 + 0.65)
+            hit, min_d, n_in = self.soft_col.check(pts, time.monotonic(), airborne=is_airborne)
             if hit:
-                with self.pose_lock:
-                    p_cur = self.last_pos_nwu
-                    v_cur = self.last_vel_nwu
                 spd = math.sqrt(v_cur[0] ** 2 + v_cur[1] ** 2 + v_cur[2] ** 2)
                 self.bridge.record_collision(
                     ns=self.ns,

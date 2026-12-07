@@ -277,7 +277,9 @@ def main():
         try:
             evt = json.loads(msg.data)
             with lock:
-                t_el = (time.monotonic() - t_mission_start[0]) if t_mission_start[0] is not None else 0.0
+                if t_mission_start[0] is None:
+                    return  # Ignore pre-takeoff ground pad contacts during INIT
+                t_el = time.monotonic() - t_mission_start[0]
                 uav_name = str(evt.get("uav", ""))
                 u_idx = namespaces.index(uav_name) if uav_name in namespaces else 0
                 rec = tracker.add_collision(evt, t_el, phase=phase_ref[0], target=active_labels[u_idx])

@@ -20,24 +20,30 @@ import numpy as np
 class SoftCollisionEnvelope:
     """Detect real rotor-envelope branch intrusions directly from raw body-frame LiDAR."""
 
-    def __init__(self, r_xy=0.55, half_z=0.25, r_self_min=0.18, min_pts=2, cooldown_sec=1.5):
+    def __init__(self, r_xy=0.55, z_lo=-0.14, z_hi=0.25, r_self_min=0.18, min_pts=2, cooldown_sec=1.5):
         self.r_xy = float(r_xy)
-        self.half_z = float(half_z)
+        self.z_lo = float(z_lo)
+        self.z_hi = float(z_hi)
         self.r_self_min = float(r_self_min)
         self.min_pts = int(min_pts)
         self.cooldown_sec = float(cooldown_sec)
         self._last_fire = -1e9
 
-    def check(self, lidar_body_flu, now_sec):
+    def check(self, lidar_body_flu, now_sec, airborne=True):
         """Return (triggered: bool, min_dist_m: float, n_intruding: int)."""
-        if lidar_body_flu is None or len(lidar_body_flu) == 0:
+        if not airborne or lidar_body_flu is None or len(lidar_body_flu) == 0:
             return False, float("inf"), 0
         pts = np.asarray(lidar_body_flu, dtype=float)
         if pts.ndim != 2 or pts.shape[1] < 3:
             return False, float("inf"), 0
         d_xy = np.hypot(pts[:, 0], pts[:, 1])
         d_3d = np.sqrt(d_xy * d_xy + pts[:, 2] * pts[:, 2])
-        mask = (d_3d >= self.r_self_min) & (d_xy <= self.r_xy) & (np.abs(pts[:, 2]) <= self.half_z)
+        mask = (
+            (d_3d >= self.r_self_min)
+            & (d_xy <= self.r_xy)
+            & (pts[:, 2] >= self.z_lo)
+            & (pts[:, 2] <= self.z_hi)
+        )
         n_in = int(np.count_nonzero(mask))
         if n_in < self.min_pts:
             return False, float("inf"), n_in
