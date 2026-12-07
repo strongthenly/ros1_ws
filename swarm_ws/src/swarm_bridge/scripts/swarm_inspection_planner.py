@@ -298,7 +298,7 @@ class MultiUavTreeInspectionPlanner:
             "to_ij": to_ij, "to_xy": to_xy,
         }
 
-    def compute_reachable_mask(self, start_xy, trees, res=0.75, inflate=1.05, occ_cells_1m=None, occ_res=0.5):
+    def compute_reachable_mask(self, start_xy, trees, res=0.50, inflate=0.95, occ_cells_1m=None, occ_res=0.5):
         """1-pass BFS flood-fill over clearance grid: returns (reachable_bool_2d, grid_meta) in ~1.5 ms."""
         g = self._build_clearance_grid(start_xy, None, trees, res=res, inflate=inflate, occ_cells_1m=occ_cells_1m, occ_res=occ_res)
         nx, ny = g["nx"], g["ny"]
@@ -330,8 +330,8 @@ class MultiUavTreeInspectionPlanner:
         goal_xy,
         trees,
         lookahead=3.2,
-        res=0.75,
-        inflate=1.05,
+        res=0.50,
+        inflate=0.95,
         occ_cells_1m=None,
         occ_res=1.0,
         hard_block=True,
@@ -468,6 +468,16 @@ class MultiUavTreeInspectionPlanner:
     def mark_assignment_done(self, uav_idx):
         self.assignments[uav_idx] = None
 
+    def reset_retry_state(self):
+        """Clear stale frontier/bridge/tree retry blocks when deferred trees still need inspection."""
+        self.bad_frontiers.clear()
+        self.tried_bridge_xy.clear()
+        self.bridge_attempts = 0
+        self.tree_fail_count.clear()
+        for k in list(self.sector_tries.keys()):
+            if self.sector_tries[k] >= self.max_tries:
+                self.sector_tries[k] = max(0, self.max_tries - 1)
+
     def assign_explore_frontiers(self, positions, trees=None, occ_cells=None, occ_res=0.5):
         """Assign mutually exclusive under-canopy frontiers verified clear of trees & LiDAR obstacles."""
         occ_set = {(int(c[0]), int(c[1])) for c in occ_cells} if occ_cells else None
@@ -589,7 +599,7 @@ class MultiUavTreeInspectionPlanner:
                 continue
             ux, uy = float(positions[i, 0]), float(positions[i, 1])
             reachable, gmeta = self.compute_reachable_mask(
-                (ux, uy), trees, res=0.75, inflate=1.05, occ_cells_1m=occ_cells, occ_res=occ_res
+                (ux, uy), trees, res=0.50, inflate=0.95, occ_cells_1m=occ_cells, occ_res=occ_res
             )
             to_ij, to_xy = gmeta["to_ij"], gmeta["to_xy"]
             nx_g, ny_g = gmeta["nx"], gmeta["ny"]
@@ -699,7 +709,7 @@ class MultiUavTreeInspectionPlanner:
                 self.cur_tree_key[i] = best["tree_key"]
                 claimed_keys.add((best["tree_key"], best["sector"]))
                 claimed_xy.append((best["x"], best["y"]))
-            elif deferred_vps and self.bridge_attempts < 3:
+            elif deferred_vps and self.bridge_attempts < 8:
                 # All locally reachable trees are DONE, but deferred (预存) trees exist across a gap!
                 # Fly to the reachable stepping-stone cell closest to the deferred trees to scan & open the route.
                 def_pts = np.array([[vx, vy] for _tk, vx, vy in deferred_vps], dtype=float)

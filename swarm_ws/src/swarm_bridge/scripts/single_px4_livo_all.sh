@@ -22,6 +22,11 @@ STANDOFF="${STANDOFF:-2.7}"
 VMAX="${VMAX:-1.10}"
 OBS_SAFE="${OBS_SAFE:-1.05}"
 BATTERY_SEC="${BATTERY_SEC:-900}"
+STOP_COV="${STOP_COV:-0.95}"
+STOP_DONE_RATIO="${STOP_DONE_RATIO:-0.90}"
+STOP_MIN_SEC="${STOP_MIN_SEC:-180}"
+STOP_MAX_SEC="${STOP_MAX_SEC:-900}"
+STOP_EXPLORE_FRAC="${STOP_EXPLORE_FRAC:-0.85}"
 RVIZ="${RVIZ:-1}"
 START=$(date +%s)
 
@@ -154,6 +159,7 @@ setsid python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/px4_offboard_adapter.py"
 sleep 1.5
 
 rosparam set /swarm_global_mapper/uav_namespaces "uav1"
+rosparam set /swarm_global_mapper/world_cloud_topic "/cloud_registered"
 rosparam set /swarm_global_mapper/voxel_size 0.10
 rosparam set /swarm_global_mapper/done_frac 0.95
 rosparam set /swarm_global_mapper/patch_min 2
@@ -186,4 +192,7 @@ python3 "$HOME/swarm_ws/src/swarm_bridge/scripts/swarm_inspector_node.py" \
   --xmin "$XMIN" --xmax "$XMAX" --ymin "$YMIN" --ymax "$YMAX" \
   --agl "$AGL" --standoff "$STANDOFF" --done-frac 0.95 \
   --explore-sec 75.0 --scan-sec 0.0 \
-  --vmax "$VMAX" --obs-safe "$OBS_SAFE" --battery-sec "$BATTERY_SEC" --save-map
+  --vmax "$VMAX" --obs-safe "$OBS_SAFE" --battery-sec "$BATTERY_SEC" \
+  --stop-cov "$STOP_COV" --stop-done-ratio "$STOP_DONE_RATIO" \
+  --stop-min-sec "$STOP_MIN_SEC" --stop-max-sec "$STOP_MAX_SEC" \
+  --stop-explore-frac "$STOP_EXPLORE_FRAC" --save-map

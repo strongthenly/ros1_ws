@@ -57,6 +57,62 @@ class VoxelFusionMap:
         self.voxels = {}  # (ix, iy, iz) -> int bitmask (bit0=uav1, bit1=uav2, bit2=uav3)
         self.dirty = False
 
+    def insert_world_scan(self, uav_idx, world_xyz, sensor_pos_world=None):
+        """Insert already-registered world-frame points (e.g. FAST-LIVO2 /cloud_registered) directly."""
+        if world_xyz is None or len(world_xyz) == 0:
+            return 0
+        world_pts = np.asarray(world_xyz, dtype=np.float32)
+        if world_pts.ndim != 2 or world_pts.shape[1] < 3:
+            return 0
+        world_pts = world_pts[np.isfinite(world_pts[:, :3]).all(axis=1), :3]
+        if world_pts.shape[0] == 0:
+            return 0
+
+        if sensor_pos_world is not None:
+            pos = np.asarray(sensor_pos_world, dtype=np.float32)
+            diff = world_pts - pos
+            r2 = diff[:, 0] ** 2 + diff[:, 1] ** 2 + diff[:, 2] ** 2
+            rmask = (r2 >= self.min_r2) & (r2 <= self.max_r2)
+            world_pts = world_pts[rmask]
+            if world_pts.shape[0] == 0:
+                return 0
+            z_hi_eff = min(self.z_max, float(pos[2]) + self.max_rel_z) if self.max_rel_z is not None else self.z_max
+        else:
+            z_hi_eff = self.z_max
+
+        z_mask = (world_pts[:, 2] >= self.z_min) & (world_pts[:, 2] <= z_hi_eff)
+        if self.roi_bounds is not None:
+            rx0, rx1, ry0, ry1 = self.roi_bounds
+            p = self.roi_pad
+            z_mask &= (
+                (world_pts[:, 0] >= rx0 - p)
+                & (world_pts[:, 0] <= rx1 + p)
+                & (world_pts[:, 1] >= ry0 - p)
+                & (world_pts[:, 1] <= ry1 + p)
+            )
+        world_pts = world_pts[z_mask]
+        if world_pts.shape[0] == 0:
+            return 0
+
+        idx = np.floor(world_pts * self.inv_v).astype(np.int32)
+        uniq = np.unique(idx, axis=0)
+        bit = 1 << int(uav_idx)
+
+        added = 0
+        with self.lock:
+            vmap = self.voxels
+            for ix, iy, iz in uniq.tolist():
+                key = (ix, iy, iz)
+                prev = vmap.get(key, 0)
+                new_val = prev | bit
+                if new_val != prev:
+                    vmap[key] = new_val
+                    if prev == 0:
+                        added += 1
+            if added > 0 or len(uniq) > 0:
+                self.dirty = True
+        return added
+
     def insert_scan(self, uav_idx, lidar_local_xyz, pos_world, quat_world):
         if lidar_local_xyz is None or len(lidar_local_xyz) == 0:
             return 0
@@ -268,7 +324,7 @@ class PersistentTreeRegistry:
         return out
 
 
-def _extract_occ_cells_1m(band_xyz, cell=0.5, min_pts=7, gnd_grid=None, gnd_fb=0.0, gnd_cell=2.0, agl_lo=1.0, agl_hi=2.25):
+def _extract_occ_cells_1m(band_xyz, cell=0.5, min_pts=10, gnd_grid=None, gnd_fb=0.0, gnd_cell=2.0, agl_lo=1.15, agl_hi=2.15):
     """Build compact list of [ix, iy] flight-altitude obstacle cells for clearance-based planning.
 
     Filters to actual under-canopy flight height (AGL 0.95..2.35m) so overhanging high pine
@@ -461,6 +517,7 @@ def run_ros_node():
     roi_bounds = (roi_xmin, roi_xmax, roi_ymin, roi_ymax)
     ns_param = str(rospy.get_param("~uav_namespaces", "uav1,uav2,uav3"))
     namespaces = [s.strip() for s in ns_param.split(",") if s.strip()] or ["uav1"]
+    world_cloud_topic = str(rospy.get_param("~world_cloud_topic", "")).strip()
 
     fmap = VoxelFusionMap(voxel_size=voxel_size, roi_bounds=roi_bounds, roi_pad=5.0, max_rel_z=5.5)
     pose_lock = threading.Lock()
@@ -519,9 +576,28 @@ def run_ros_node():
         except Exception:
             pass
 
+    def make_world_cloud_cb(idx, ns):
+        def cb(msg):
+            with pose_lock:
+                pose = poses[ns]
+            n_pts = msg.width * msg.height
+            if n_pts <= 0 or not msg.data:
+                return
+            step_f = msg.point_step // 4
+            arr = np.frombuffer(msg.data, dtype="<f4")
+            if step_f < 3 or arr.size < n_pts * step_f:
+                return
+            pts = arr[: n_pts * step_f].reshape(n_pts, step_f)[:, :3]
+            fmap.insert_world_scan(idx, pts, sensor_pos_world=(pose[0] if pose is not None else None))
+        return cb
+
     for idx, ns in enumerate(namespaces):
         rospy.Subscriber(f"/{ns}/odom", Odometry, make_odom_cb(ns), queue_size=5)
-        rospy.Subscriber(f"/{ns}/lidar", PointCloud2, make_lidar_cb(idx, ns), queue_size=1)
+        if world_cloud_topic and len(namespaces) == 1:
+            rospy.Subscriber(world_cloud_topic, PointCloud2, make_world_cloud_cb(idx, ns), queue_size=2)
+            rospy.loginfo("swarm_global_mapper using deskewed SLAM world cloud: %s", world_cloud_topic)
+        else:
+            rospy.Subscriber(f"/{ns}/lidar", PointCloud2, make_lidar_cb(idx, ns), queue_size=1)
     rospy.Subscriber("/swarm/occluded_patches", String, on_occluded, queue_size=2)
 
     map_pub = rospy.Publisher("/swarm/global_map", PointCloud2, queue_size=2)

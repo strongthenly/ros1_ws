@@ -29,7 +29,7 @@ from geometry_msgs.msg import Point, Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import ColorRGBA, Header, String
-from std_srvs.srv import Trigger
+from std_srvs.srv import Trigger, TriggerResponse
 from visualization_msgs.msg import Marker, MarkerArray
 
 from airsim_rpc import quat_to_yaw_rad
@@ -191,6 +191,11 @@ def main():
     ap.add_argument("--goal-timeout", type=float, default=18.0, help="Base timeout per viewpoint s (default: 18)")
     ap.add_argument("--battery-sec", type=float, default=0.0, help="Simulated battery endurance s (0=disabled, e.g. 900)")
     ap.add_argument("--battery-rth-pct", type=float, default=25.0, help="Force RTH when battery <= pct (default: 25)")
+    ap.add_argument("--stop-cov", type=float, default=0.95, help="Stop & RTH when mean 2D coverage >= val (0=disabled, default: 0.95)")
+    ap.add_argument("--stop-done-ratio", type=float, default=0.90, help="Stop & RTH when done_trees/confirmed >= val (0=disabled, default: 0.90)")
+    ap.add_argument("--stop-min-sec", type=float, default=180.0, help="Min mission duration s before empty queue can stop (default: 180)")
+    ap.add_argument("--stop-max-sec", type=float, default=900.0, help="Hard max total mission duration s before RTH (0=unlimited, default: 900)")
+    ap.add_argument("--stop-explore-frac", type=float, default=0.85, help="Explored area fraction to leave EXPLORE (default: 0.85)")
     ap.add_argument("--no-takeoff", action="store_true", help="Skip /swarm/takeoff")
     ap.add_argument("--land", action="store_true", help="Call /swarm/land after RTH")
     ap.add_argument("--save-map", action="store_true", help="Call /swarm/save_map after mission")
@@ -311,6 +316,15 @@ def main():
     marker_pub = rospy.Publisher("/swarm/avoid_markers", MarkerArray, queue_size=5)
     occ_pub = rospy.Publisher("/swarm/occluded_patches", String, queue_size=2)
 
+    stop_requested = [False]
+
+    def on_stop_srv(_req):
+        stop_requested[0] = True
+        rospy.logwarn("[swarm_scan] 收到 /swarm/stop 指令 -> 立即切换 RTH 安全返航并保存地图")
+        return TriggerResponse(success=True, message="Stop requested -> switching to RTH")
+
+    rospy.Service("/swarm/stop", Trigger, on_stop_srv)
+
     rospy.loginfo("Waiting for odom on %s ...", namespaces)
     t_wait = time.monotonic()
     while not rospy.is_shutdown():
@@ -358,8 +372,9 @@ def main():
     goals = [np.array([home_xy[i][0], home_xy[i][1], args.agl], dtype=float) for i in range(n)]
 
     rospy.loginfo(
-        "[swarm_scan] 启动三机林下协同巡检 | 区域 X=[%.0f,%.0f] Y=[%.0f,%.0f] | 林下仿地 AGL=%.1fm (护栏 +1.1~+3.2m) | "
-        "EXPLORE %.0fs -> SCAN %.0fs -> RTH",
+        "[swarm_scan] 启动林下巡检 (%d机) | 区域 X=[%.0f,%.0f] Y=[%.0f,%.0f] | AGL=%.1fm | "
+        "EXPLORE %.0fs -> SCAN %.0fs -> RTH | STOP: cov>=%.0f%% done>=%.0f%% min=%.0fs max=%.0fs explore>=%.0f%%",
+        n,
         args.xmin,
         args.xmax,
         args.ymin,
@@ -367,6 +382,11 @@ def main():
         args.agl,
         args.explore_sec,
         args.scan_sec,
+        args.stop_cov * 100.0,
+        args.stop_done_ratio * 100.0,
+        args.stop_min_sec,
+        args.stop_max_sec,
+        args.stop_explore_frac * 100.0,
     )
 
     rate = rospy.Rate(15.0)
@@ -432,6 +452,27 @@ def main():
                 t_rth_start = now
                 rospy.logwarn("[swarm_scan] 电量低 (%.1f%% <= %.0f%%) -> 强制切换到 RTH 安全返航!", batt_pct, args.battery_rth_pct)
 
+            # Explicit STOP criteria check (manual /swarm/stop, max time, target coverage/done-ratio)
+            if phase in ("EXPLORE", "SCAN"):
+                n_conf = max(0, int(summ.get("n_confirmed", summ.get("n_trees", len(trees)))))
+                n_done_cur = int(summ.get("n_done", 0))
+                cov_raw_cur = float(summ.get("mean_cov_2d_raw", summ.get("mean_cov_joint", 0.0)))
+                done_ratio_cur = (float(n_done_cur) / float(n_conf)) if n_conf > 0 else 0.0
+                stop_reason = None
+                if stop_requested[0]:
+                    stop_reason = "收到 /swarm/stop 手动停止指令"
+                elif args.stop_max_sec > 0.0 and elapsed >= args.stop_max_sec:
+                    stop_reason = f"达到最长任务时长 ({elapsed:.0f}s >= {args.stop_max_sec:.0f}s)"
+                elif args.stop_cov > 0.0 and n_conf >= 5 and elapsed >= 30.0 and cov_raw_cur >= args.stop_cov:
+                    stop_reason = f"平均 2D 覆盖率达标 ({cov_raw_cur*100:.1f}% >= {args.stop_cov*100:.0f}%)"
+                elif args.stop_done_ratio > 0.0 and n_conf >= 5 and elapsed >= 30.0 and done_ratio_cur >= args.stop_done_ratio:
+                    stop_reason = f"树干达标率达标 ({n_done_cur}/{n_conf}={done_ratio_cur*100:.1f}% >= {args.stop_done_ratio*100:.0f}%)"
+                if stop_reason is not None:
+                    phase = "RTH"
+                    phase_ref[0] = phase
+                    t_rth_start = now
+                    rospy.logwarn("[swarm_scan] STOP 条件触发: %s -> 切换到 RTH 安全返航!", stop_reason)
+
             # Replan / check arrivals at 2 Hz
             if now - last_plan >= 0.5:
                 last_plan = now
@@ -439,7 +480,7 @@ def main():
 
                 # Phase transitions
                 if phase == "EXPLORE":
-                    if elapsed >= args.explore_sec or planner.explored_fraction() >= 0.85:
+                    if elapsed >= args.explore_sec or planner.explored_fraction() >= args.stop_explore_frac:
                         phase = "SCAN"
                         phase_ref[0] = phase
                         t_scan_start = now
@@ -525,10 +566,25 @@ def main():
                 if phase == "SCAN":
                     planner.assign_tree_scan_targets(positions, trees, occ_cells=occ_cells_snap, occ_res=occ_res_snap)
                     if all(a is None for a in planner.assignments) and (now - t_scan_start) > 8.0:
-                        phase = "RTH"
-                        phase_ref[0] = phase
-                        t_rth_start = now
-                        rospy.logwarn("[swarm_scan] 所有可达未达标树干扇区已处理 -> 切换到 RTH 返航")
+                        n_unfinished = sum(1 for tr in trees if not tr.get("done", False))
+                        if elapsed < args.stop_min_sec and (n_unfinished > 0 or planner.explored_fraction() < args.stop_explore_frac):
+                            rospy.logwarn(
+                                "[swarm_scan] 当前队列暂时清空，但未满 stop_min_sec (%.0fs/%.0fs) 且仍有 %d 棵未达标/预存树 -> 重置重试状态继续探索",
+                                elapsed,
+                                args.stop_min_sec,
+                                n_unfinished,
+                            )
+                            planner.reset_retry_state()
+                            if planner.explored_fraction() < args.stop_explore_frac:
+                                phase = "EXPLORE"
+                                phase_ref[0] = phase
+                            else:
+                                t_scan_start = now
+                        else:
+                            phase = "RTH"
+                            phase_ref[0] = phase
+                            t_rth_start = now
+                            rospy.logwarn("[swarm_scan] 所有可达未达标树干扇区已处理 -> 切换到 RTH 返航")
 
                 for i in range(n):
                     g_safe_ref = min(grounds[i], audit_grounds[i])
