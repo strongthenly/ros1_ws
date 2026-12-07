@@ -21,11 +21,11 @@ AGL="${AGL:-1.85}"
 STANDOFF="${STANDOFF:-2.7}"
 VMAX="${VMAX:-1.10}"
 OBS_SAFE="${OBS_SAFE:-1.05}"
-BATTERY_SEC="${BATTERY_SEC:-900}"
+BATTERY_SEC="${BATTERY_SEC:-0}"
 STOP_COV="${STOP_COV:-0.95}"
 STOP_DONE_RATIO="${STOP_DONE_RATIO:-0.90}"
 STOP_MIN_SEC="${STOP_MIN_SEC:-180}"
-STOP_MAX_SEC="${STOP_MAX_SEC:-900}"
+STOP_MAX_SEC="${STOP_MAX_SEC:-1800}"
 STOP_EXPLORE_FRAC="${STOP_EXPLORE_FRAC:-0.85}"
 RVIZ="${RVIZ:-1}"
 START=$(date +%s)
@@ -76,29 +76,51 @@ fi
 rosparam set use_sim_time true 2>/dev/null || true
 
 echo "=== [3/7] 启动 PX4 SITL + twin_bridge 并验证 LockStep /clock 与 MAVLink 14610 (t=$(el)s) ==="
-if ! pgrep -f "bin/px4" >/dev/null 2>&1; then
+px4_restarted=0
+if ! pgrep -f "bin/px4" >/dev/null 2>&1 || ! ss -tn 2>/dev/null | grep -E "ESTAB.*:4560|:4560.*ESTAB" >/dev/null 2>&1; then
+  echo "  [i] 启动/重建 PX4 SITL 会话 (旧连接已断开或未启动)..."
+  pkill -9 -f "bin/px4" 2>/dev/null || true
   tmux kill-session -t px4 2>/dev/null || true
+  sleep 1
   tmux new-session -d -s px4
   tmux set-option -t px4 remain-on-exit on 2>/dev/null || true
   tmux send-keys -t px4 "cd ~/PX4-AirSim && make px4_sitl_default none_iris 2>&1 | tee /tmp/px4_run.log" Enter
+  px4_restarted=1
 fi
-if ! pgrep -f "twin_bridge/scripts/bridge.py" >/dev/null 2>&1 && ! pgrep -f "twin_sensor_bridge" >/dev/null 2>&1; then
+if [ $px4_restarted -eq 1 ] || ( ! pgrep -f "twin_bridge/scripts/bridge.py" >/dev/null 2>&1 && ! pgrep -f "twin_sensor_bridge" >/dev/null 2>&1 ); then
+  pkill -f "twin_bridge/scripts/bridge.py" 2>/dev/null || true
+  pkill -f "twin_sensor_bridge" 2>/dev/null || true
+  sleep 0.5
   setsid roslaunch twin_bridge bridge.launch host:=127.0.0.1 imu_rate:=220 rgb_rate:=15 depth_rate:=5 > /tmp/bridge.log 2>&1 < /dev/null &
 fi
 
 ok4560=0
-for i in $(seq 1 40); do
-  if ss -tn 2>/dev/null | grep -q ':4560'; then ok4560=1; echo "  [OK] PX4 <-> AirSim TCP 4560 已连接 ($(el)s)"; break; fi
+for i in $(seq 1 30); do
+  if ss -tn 2>/dev/null | grep -E "ESTAB.*:4560|:4560.*ESTAB" >/dev/null 2>&1; then
+    ok4560=1; echo "  [OK] PX4 <-> AirSim TCP 4560 已连接 ($(el)s)"; break
+  fi
+  [ $((i % 4)) -eq 0 ] && echo "  ... 等待 PX4 连接 AirSim TCP 4560 ($(el)s)"
   sleep 2
 done
 [ $ok4560 -eq 0 ] && { echo "  [X] 4560 未连接，请确认 UE4 已点 Play 且 settings.json 为 PX4"; exit 1; }
 
 okclk=0
-for i in $(seq 1 20); do
-  if timeout 5 rostopic hz /clock 2>/dev/null | grep -q "average"; then okclk=1; echo "  [OK] /clock 步进正常 ($(el)s)"; break; fi
-  sleep 2
+for i in $(seq 1 12); do
+  if timeout 4 rostopic hz /clock 2>/dev/null | grep -q "average"; then
+    okclk=1; echo "  [OK] /clock 步进正常 ($(el)s)"; break
+  fi
+  if [ $i -eq 4 ]; then
+    echo "  [!] /clock 暂无输出，自动重启 twin_bridge..."
+    pkill -f "twin_bridge/scripts/bridge.py" 2>/dev/null || true
+    pkill -f "twin_sensor_bridge" 2>/dev/null || true
+    sleep 1
+    setsid roslaunch twin_bridge bridge.launch host:=127.0.0.1 imu_rate:=220 rgb_rate:=15 depth_rate:=5 > /tmp/bridge.log 2>&1 < /dev/null &
+  else
+    echo "  ... 等待 /clock 步进 ($(el)s)"
+  fi
+  sleep 1.5
 done
-[ $okclk -eq 0 ] && { echo "  [X] /clock 冻结，检查 /tmp/px4_run.log"; exit 1; }
+[ $okclk -eq 0 ] && { echo "  [X] /clock 冻结，请检查 UE4 是否处于 Play 状态及 /tmp/px4_run.log"; exit 1; }
 
 if ! port_open 14610; then
   tmux send-keys -t px4 "mavlink start -u 14610 -o 14611" Enter 2>/dev/null || true
